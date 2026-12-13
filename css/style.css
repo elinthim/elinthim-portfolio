@@ -890,6 +890,10 @@ input:checked + .key {
   background-color: #d19a66;  /* Orange från One Dark */
 }
 
+.keys input:checked + .key--7 {
+  background-color: #be5046;  /* Mörkröd från One Dark */
+}
+
 .keys input:checked + .key .key__num {
   color: var(--color-ink);
 }
@@ -933,7 +937,8 @@ input:focus-visible + .key {
   .computer:has(#project-3:checked) .program--3,
   .computer:has(#project-4:checked) .program--4,
   .computer:has(#project-5:checked) .program--5,
-  .computer:has(#project-6:checked) .program--6 {
+  .computer:has(#project-6:checked) .program--6,
+  .computer:has(#project-7:checked) .program--7 {
     display: block;
   }
 
