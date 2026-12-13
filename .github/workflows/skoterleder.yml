@@ -2,7 +2,7 @@
 # som små filer i skotertracker/data/trails. Appen läser filerna från den här sidan,
 # så den behöver aldrig fråga Overpass direkt från webbläsaren.
 # Kan också startas för hand under fliken Actions → "Update snowmobile trails" → Run workflow.
-name: Update snowmobile trails
+name: Update snowmobile trails and places
 
 on:
   schedule:
@@ -36,7 +36,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add skotertracker/data/trails
+          git add skotertracker/data
           # index.json always gets a new timestamp, so only commit when trail files changed.
           if git diff --cached --quiet -- ':!skotertracker/data/trails/index.json'; then
             echo "No trail changes."
