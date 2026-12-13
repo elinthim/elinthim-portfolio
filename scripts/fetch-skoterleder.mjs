@@ -183,6 +183,64 @@ export function toTiles(lines) {
   return tiles;
 }
 
+/* ---------- Place names for the search box ---------- */
+
+// Short type codes keep places.json small. Order = ranking in search results.
+export const PLACE_TYPES = {
+  city: 'c',
+  town: 't',
+  village: 'v',
+  peak: 'p',
+  alpine_hut: 'u',
+  wilderness_hut: 'u',
+  hamlet: 'h',
+  locality: 'l',
+  shelter: 's',
+};
+
+export function placeQueries() {
+  const area = 'area["ISO3166-1"="SE"][admin_level=2]->.se;';
+  return [
+    `[out:json][timeout:300];${area}node["place"~"^(city|town|village|hamlet|locality)$"]["name"](area.se);out;`,
+    `[out:json][timeout:300];${area}node["natural"="peak"]["name"](area.se);out;`,
+    `[out:json][timeout:300];${area}(nwr["tourism"~"^(alpine_hut|wilderness_hut)$"]["name"](area.se);node["amenity"="shelter"]["name"](area.se););out center;`,
+  ];
+}
+
+/** Compact rows [name, lat, lng, type] from Overpass elements. Exported for tests. */
+export function toPlaces(elements) {
+  const seen = new Set();
+  const rows = [];
+  for (const el of elements) {
+    const name = el.tags?.name?.trim();
+    const lat = el.lat ?? el.center?.lat;
+    const lon = el.lon ?? el.center?.lon;
+    const kind = el.tags?.place ?? (el.tags?.natural === 'peak' ? 'peak' : el.tags?.tourism ?? el.tags?.amenity);
+    const type = PLACE_TYPES[kind];
+    if (!name || lat == null || lon == null || !type) continue;
+    const key = `${name}|${lat.toFixed(3)}|${lon.toFixed(3)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rows.push([name, Math.round(lat * 1e4) / 1e4, Math.round(lon * 1e4) / 1e4, type]);
+  }
+  return rows.sort((a, b) => a[0].localeCompare(b[0], 'sv'));
+}
+
+async function fetchPlaces() {
+  const elements = [];
+  for (const q of placeQueries()) {
+    const data = await query(q);
+    elements.push(...data.elements);
+    console.log(`places query: ${data.elements.length} elements`);
+    await sleep(PAUSE_MS);
+  }
+  const places = toPlaces(elements);
+  if (places.length < 1000) throw new Error(`Only ${places.length} places found, keeping the old file.`);
+  const out = join(OUT_DIR, '..', 'places.json');
+  await writeFile(out, JSON.stringify({ source: 'OpenStreetMap contributors (ODbL)', p: places }));
+  console.log(`Saved ${places.length} places to ${out}`);
+}
+
 async function main() {
   const elements = new Map();
   for (const box of CHUNKS) {
@@ -207,6 +265,13 @@ async function main() {
   const index = { generatedAt: new Date().toISOString(), source: 'OpenStreetMap contributors (ODbL)', tiles: [...tiles.keys()].sort() };
   await writeFile(join(OUT_DIR, 'index.json'), JSON.stringify(index));
   console.log(`Saved ${lines.length} trail lines in ${tiles.size} tiles to ${OUT_DIR}`);
+
+  // Places are a separate step: if Overpass fails here, the new trails are still saved.
+  try {
+    await fetchPlaces();
+  } catch (err) {
+    console.warn(`Could not update places: ${err}`);
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
