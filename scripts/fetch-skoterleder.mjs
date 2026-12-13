@@ -20,9 +20,12 @@ const SERVERS = [
 // Overpass asks clients to identify themselves.
 const USER_AGENT = 'SkoterTracker/1.0 (+https://elinthim.github.io/elinthim-portfolio/skotertracker/)';
 
-// Sweden, split into 2° x 2° chunks so each query stays small.
-const SWEDEN = { south: 55, west: 10, north: 70, east: 25 };
-const CHUNK = 2;
+// Sweden in 10 parts: five 3° bands of latitude, each split into a west and an east half.
+// Fewer, larger queries are kinder to Overpass – snowmobile data is small.
+export const CHUNKS = [55, 58, 61, 64, 67].flatMap((south) => [
+  { south, west: 10, north: south + 3, east: 17.5 },
+  { south, west: 17.5, north: south + 3, east: 25 },
+]);
 const PAUSE_MS = Number(process.env.SKOTER_PAUSE_MS ?? 5000);
 // ~10 m. Plenty for drawing trails at zoom 9–15, and keeps the files small.
 const SIMPLIFY_TOLERANCE = 0.0001;
@@ -32,7 +35,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function chunkQuery(b) {
   const box = `${b.south},${b.west},${b.north},${b.east}`;
-  return `[out:json][timeout:180];
+  return `[out:json][timeout:300];
 (
   way["snowmobile"~"^(yes|designated)$"](${box});
   relation["route"="snowmobile"](${box});
@@ -50,10 +53,18 @@ async function query(q) {
           headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': USER_AGENT },
           body: `data=${encodeURIComponent(q)}`,
         });
-        if (res.ok) return await res.json();
-        lastError = new Error(`${server} answered ${res.status}`);
-        // 429/504 mean "busy": wait and try again.
-        if (res.status !== 429 && res.status !== 504) break;
+        const text = await res.text();
+        if (res.ok) {
+          const data = parseOverpass(text);
+          if (data) return data;
+          // Overpass sometimes answers 200 with an XML/HTML error page or a "runtime error" remark.
+          lastError = new Error(`${server} sent an error instead of data: ${text.slice(0, 300)}`);
+        } else {
+          lastError = new Error(`${server} answered ${res.status}: ${text.slice(0, 200)}`);
+          // 429/504 mean "busy" – worth retrying. Anything else: move on to the next server.
+          if (res.status !== 429 && res.status !== 504) break;
+        }
+        console.warn(String(lastError));
       } catch (err) {
         lastError = err;
       }
@@ -61,6 +72,18 @@ async function query(q) {
     }
   }
   throw lastError;
+}
+
+/** JSON with elements and no runtime error, or null. Exported for tests. */
+export function parseOverpass(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!Array.isArray(data.elements)) return null;
+    if (typeof data.remark === 'string' && /error/i.test(data.remark)) return null;
+    return data;
+  } catch {
+    return null;
+  }
 }
 
 /** Douglas–Peucker line simplification on [lat, lng] points. */
@@ -162,14 +185,11 @@ export function toTiles(lines) {
 
 async function main() {
   const elements = new Map();
-  for (let s = SWEDEN.south; s < SWEDEN.north; s += CHUNK) {
-    for (let w = SWEDEN.west; w < SWEDEN.east; w += CHUNK) {
-      const box = { south: s, west: w, north: s + CHUNK, east: w + CHUNK };
-      const data = await query(chunkQuery(box));
-      for (const el of data.elements ?? []) elements.set(`${el.type}${el.id}`, el);
-      console.log(`chunk ${s},${w}: ${data.elements?.length ?? 0} elements`);
-      await sleep(PAUSE_MS);
-    }
+  for (const box of CHUNKS) {
+    const data = await query(chunkQuery(box));
+    for (const el of data.elements ?? []) elements.set(`${el.type}${el.id}`, el);
+    console.log(`chunk ${box.south},${box.west}: ${data.elements.length} elements`);
+    await sleep(PAUSE_MS);
   }
 
   const lines = collectLines([...elements.values()]);
