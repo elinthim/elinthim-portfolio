@@ -43,10 +43,17 @@ export function chunkQuery(b) {
 out geom;`;
 }
 
+/** Short readable reason from an Overpass error page (HTML/XML) or JSON remark. */
+export function errorReason(text) {
+  const remark = text.match(/runtime (?:error|remark):[^<\n]*/i);
+  if (remark) return remark[0].replace(/["}\s]+$/, '').trim();
+  return text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
 async function query(q) {
   let lastError;
   for (const server of SERVERS) {
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 4; attempt++) {
       try {
         const res = await fetch(server, {
           method: 'POST',
@@ -58,17 +65,19 @@ async function query(q) {
           const data = parseOverpass(text);
           if (data) return data;
           // Overpass sometimes answers 200 with an XML/HTML error page or a "runtime error" remark.
-          lastError = new Error(`${server} sent an error instead of data: ${text.slice(0, 300)}`);
+          lastError = new Error(`${server} sent an error instead of data: ${errorReason(text)}`);
         } else {
-          lastError = new Error(`${server} answered ${res.status}: ${text.slice(0, 200)}`);
-          // 429/504 mean "busy" – worth retrying. Anything else: move on to the next server.
-          if (res.status !== 429 && res.status !== 504) break;
+          lastError = new Error(`${server} answered ${res.status}: ${errorReason(text)}`);
         }
-        console.warn(String(lastError));
+        console.warn(`attempt ${attempt}: ${lastError.message}`);
+        // 4xx other than 429 won't get better by retrying this server.
+        if (!res.ok && res.status >= 400 && res.status < 500 && res.status !== 429) break;
       } catch (err) {
         lastError = err;
+        console.warn(`attempt ${attempt}: ${server} failed: ${err}`);
       }
-      await sleep(PAUSE_MS * attempt * 2);
+      // Busy servers need real breathing room: 30 s, 60 s, 120 s.
+      await sleep(PAUSE_MS * 6 * 2 ** (attempt - 1));
     }
   }
   throw lastError;
@@ -241,12 +250,41 @@ async function fetchPlaces() {
   console.log(`Saved ${places.length} places to ${out}`);
 }
 
-async function main() {
+/** Splits a box into four quarters. Exported for tests. */
+export function quarters(b) {
+  const midLat = (b.south + b.north) / 2;
+  const midLng = (b.west + b.east) / 2;
+  return [
+    { south: b.south, west: b.west, north: midLat, east: midLng },
+    { south: b.south, west: midLng, north: midLat, east: b.east },
+    { south: midLat, west: b.west, north: b.north, east: midLng },
+    { south: midLat, west: midLng, north: b.north, east: b.east },
+  ];
+}
+
+/** Fetches one box; if the servers give up on it, tries its four quarters instead (twice at most). */
+async function fetchChunk(box, depth = 0) {
+  const label = `${box.south},${box.west}–${box.north},${box.east}`;
+  try {
+    const data = await query(chunkQuery(box));
+    console.log(`chunk ${label}: ${data.elements.length} elements`);
+    return data.elements;
+  } catch (err) {
+    if (depth >= 2) throw err;
+    console.warn(`chunk ${label} failed, trying it in four smaller parts`);
+    const parts = [];
+    for (const q of quarters(box)) {
+      parts.push(...(await fetchChunk(q, depth + 1)));
+      await sleep(PAUSE_MS);
+    }
+    return parts;
+  }
+}
+
+async function updateTrails() {
   const elements = new Map();
   for (const box of CHUNKS) {
-    const data = await query(chunkQuery(box));
-    for (const el of data.elements ?? []) elements.set(`${el.type}${el.id}`, el);
-    console.log(`chunk ${box.south},${box.west}: ${data.elements.length} elements`);
+    for (const el of await fetchChunk(box)) elements.set(`${el.type}${el.id}`, el);
     await sleep(PAUSE_MS);
   }
 
@@ -265,13 +303,19 @@ async function main() {
   const index = { generatedAt: new Date().toISOString(), source: 'OpenStreetMap contributors (ODbL)', tiles: [...tiles.keys()].sort() };
   await writeFile(join(OUT_DIR, 'index.json'), JSON.stringify(index));
   console.log(`Saved ${lines.length} trail lines in ${tiles.size} tiles to ${OUT_DIR}`);
+}
 
-  // Places are a separate step: if Overpass fails here, the new trails are still saved.
-  try {
-    await fetchPlaces();
-  } catch (err) {
-    console.warn(`Could not update places: ${err}`);
-  }
+/**
+ * Trails and places are independent: if one fails, the other is still saved
+ * and the old files for the failed part are kept. The job only fails if both do.
+ */
+async function main() {
+  const results = await Promise.allSettled([updateTrails()]);
+  results.push(...(await Promise.allSettled([fetchPlaces()])));
+  const [trails, places] = results;
+  if (trails.status === 'rejected') console.warn(`Kept the old trails: ${trails.reason}`);
+  if (places.status === 'rejected') console.warn(`Kept the old places: ${places.reason}`);
+  if (trails.status === 'rejected' && places.status === 'rejected') process.exit(1);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
