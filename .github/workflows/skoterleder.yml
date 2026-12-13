@@ -1,0 +1,56 @@
+# Hämtar alla skoterleder i Sverige från OpenStreetMap en gång i veckan och sparar dem
+# som små filer i skotertracker/data/trails. Appen läser filerna från den här sidan,
+# så den behöver aldrig fråga Overpass direkt från webbläsaren.
+# Kan också startas för hand under fliken Actions → "Update snowmobile trails" → Run workflow.
+name: Update snowmobile trails
+
+on:
+  schedule:
+    - cron: '17 2 * * 1' # måndagar 02:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write # committa de nya ledfilerna
+  actions: write # starta deploy-workflowen efteråt
+
+concurrency:
+  group: skoterleder
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Fetch trails from Overpass
+        run: node scripts/fetch-skoterleder.mjs skotertracker/data/trails
+
+      - name: Commit if anything changed
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add skotertracker/data/trails
+          # index.json always gets a new timestamp, so only commit when trail files changed.
+          if git diff --cached --quiet -- ':!skotertracker/data/trails/index.json'; then
+            echo "No trail changes."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "Update snowmobile trails from OpenStreetMap"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Pushes made by this workflow don't start other workflows by themselves,
+      # so we start the Pages deploy explicitly.
+      - name: Deploy the site
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy.yml --ref main
