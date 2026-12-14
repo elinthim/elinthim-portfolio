@@ -6,7 +6,7 @@
  *   in the background when there is coverage.
  * - Map images, weather and the realtime server always go to the network.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const APP_CACHE = `sledly-app-${VERSION}`;
 const DATA_CACHE = 'sledly-data';
 
