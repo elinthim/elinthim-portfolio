@@ -1,5 +1,5 @@
 /*
- * Service worker: keeps SkoterTracker working without mobile coverage.
+ * Service worker: keeps Sledly working without mobile coverage.
  *
  * - The app itself (index.html + built assets) is saved on first visit.
  * - Trail tiles and the place list are saved as you look at them, and refreshed
@@ -7,8 +7,8 @@
  * - Map images, weather and the realtime server always go to the network.
  */
 const VERSION = 'v1';
-const APP_CACHE = `skotertracker-app-${VERSION}`;
-const DATA_CACHE = 'skotertracker-data';
+const APP_CACHE = `sledly-app-${VERSION}`;
+const DATA_CACHE = 'sledly-data';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -29,7 +29,9 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys()) {
-        if (key.startsWith('skotertracker-app-') && key !== APP_CACHE) await caches.delete(key);
+        // Also clears caches from before the app was renamed (SkoterTracker).
+        const old = key.startsWith('skotertracker-') || (key.startsWith('sledly-app-') && key !== APP_CACHE);
+        if (old) await caches.delete(key);
       }
       await self.clients.claim();
     })(),
